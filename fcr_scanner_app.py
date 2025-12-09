@@ -40,35 +40,39 @@ def pip_size_for_quote(quote: str) -> float:
     return 0.01 if quote in ("JPY",) else 0.0001
 
 
-# ------------ DATA FETCHING ------------
+# ------------ DATA FETCHING (TWELVE DATA) ------------
 
-def alpha_vantage_fx_1min(from_symbol: str, to_symbol: str, api_key: str) -> pd.DataFrame:
+def fetch_fx_1min_twelvedata(pair: str, api_key: str) -> pd.DataFrame:
     """
-    Fetch 1-minute FX data for the pair via Alpha Vantage.
-    Returns a DataFrame indexed by UTC datetime with columns: open, high, low, close.
+    Fetch 1-minute FX data from Twelve Data.
+    pair should be like 'EUR/USD'.
+    Returns DataFrame with UTC datetime index and columns: open, high, low, close.
     """
-    base_url = "https://www.alphavantage.co/query"
+    base, quote = pair.split("/")
+
+    url = "https://api.twelvedata.com/time_series"
     params = {
-        "function": "FX_INTRADAY",
-        "from_symbol": from_symbol,
-        "to_symbol": to_symbol,
+        "symbol": f"{base}/{quote}",
         "interval": "1min",
-        "outputsize": "full",
+        "outputsize": 5000,   # enough for 48h of 1m data
         "apikey": api_key,
+        "timezone": "UTC",
     }
-    r = requests.get(base_url, params=params, timeout=30)
-    r.raise_for_status()
+
+    r = requests.get(url, params=params, timeout=30)
     data = r.json()
 
-    key = "Time Series FX (1min)"
-    if key not in data:
-        raise ValueError(f"Unexpected response for {from_symbol}/{to_symbol}: {data}")
+    if "values" not in data:
+        raise ValueError(f"Unexpected Twelve Data response for {pair}: {data}")
 
-    df = pd.DataFrame.from_dict(data[key], orient="index").astype(float)
-    df.index = pd.to_datetime(df.index)  # timestamps are UTC (naive)
-    df.sort_index(inplace=True)
-    df.columns = ["open", "high", "low", "close"]
-    return df
+    df = pd.DataFrame(data["values"])
+    # Twelve Data returns strings; we convert
+    df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
+    df.set_index("datetime", inplace=True)
+    # columns are 'open', 'high', 'low', 'close', 'volume'
+    df[["open", "high", "low", "close"]] = df[["open", "high", "low", "close"]].astype(float)
+    df = df.sort_index()
+    return df[["open", "high", "low", "close"]]
 
 
 def limit_to_lookback(df: pd.DataFrame, hours: int) -> pd.DataFrame:
@@ -91,7 +95,7 @@ def apply_day_date_filters(
     if df.empty:
         return df
 
-    local_idx = df.index.tz_localize("UTC").tz_convert(tz_str)
+    local_idx = df.index.tz_convert(tz_str)
     mask = pd.Series(True, index=df.index)
 
     if allowed_weekdays:
@@ -188,7 +192,7 @@ def apply_session_filters_to_5m(
         return df_5m
 
     # Convert 5m index from UTC to New York time
-    local_idx = df_5m.index.tz_localize("UTC").tz_convert(tz_str)
+    local_idx = df_5m.index.tz_convert(tz_str)
     local_times = pd.Index(local_idx.time)  # array of datetime.time objects
 
     mask = pd.Series(False, index=df_5m.index)
@@ -387,9 +391,8 @@ def plot_fcr_setup_chart(
     around the engulfing time, with FCR levels, FVG, entry/stop/TP.
     """
     pair_name = row["pair"]
-    base, quote = pair_name.split("/")
 
-    df_1m = alpha_vantage_fx_1min(base, quote, api_key)
+    df_1m = fetch_fx_1min_twelvedata(pair_name, api_key)
 
     engulf_time = pd.to_datetime(row["engulf_time_utc"])
     start = engulf_time - pd.Timedelta(minutes=minutes_before)
@@ -460,13 +463,13 @@ def plot_fcr_setup_chart(
 # ------------ STREAMLIT UI ------------
 
 def main():
-    st.title("First Candle Rule (FCR) Scanner")
+    st.title("First Candle Rule (FCR) Scanner – Twelve Data Edition")
     st.write(
         "Scans FX pairs for the First Candle Rule pattern over the last N hours "
-        "using 1-minute data from Alpha Vantage."
+        "using 1-minute data from Twelve Data."
     )
 
-    api_key = st.text_input("Alpha Vantage API key", type="password")
+    api_key = st.text_input("Twelve Data API key", type="password")
     lookback_hours = st.number_input(
         "Lookback (hours)",
         min_value=1,
@@ -483,7 +486,6 @@ def main():
     )
 
     pairs_to_use = MAJOR_PAIRS
-    custom_pairs_raw = ""
 
     if use_custom_pairs:
         custom_pairs_raw = st.text_input(
@@ -579,7 +581,7 @@ def main():
 
     if st.button("Run FCR scan", type="primary"):
         if not api_key:
-            st.error("Please enter an Alpha Vantage API key.")
+            st.error("Please enter a Twelve Data API key.")
             return
 
         all_setups: list[FCRSetup] = []
@@ -588,7 +590,7 @@ def main():
             pair_name = f"{base}/{quote}"
             st.write(f"Fetching data for **{pair_name}** …")
             try:
-                df_1m = alpha_vantage_fx_1min(base, quote, api_key)
+                df_1m = fetch_fx_1min_twelvedata(pair_name, api_key)
             except Exception as e:
                 st.error(f"Error fetching {pair_name}: {e}")
                 continue
@@ -714,3 +716,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+                
+      
